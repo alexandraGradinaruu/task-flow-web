@@ -1,0 +1,22 @@
+@import "tailwindcss";
+
+/* Paleta TaskFlow (din design) */
+@theme {
+  --color-ink: #1f302b;
+  --color-brand: #27634d;
+  --color-muted: #68766f;
+  --color-line: #dce3dd;
+  --color-mint: #e7f0e8;
+  --color-paper: #f8fbf7;
+  --color-amber-soft: #f8ebd4;
+  --color-amber-ink: #8a5a12;
+  --color-rose-soft: #f6e1dd;
+  --color-rose-ink: #b3402f;
+  --color-sky-soft: #e3eef8;
+  --color-sky-ink: #2f5f8a;
+  --font-sans: "Inter", ui-sans-serif, system-ui, sans-serif;
+}
+
+body {
+  @apply bg-white font-sans text-ink antialiased;
+}
