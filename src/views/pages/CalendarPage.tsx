@@ -1,8 +1,10 @@
+// UC-07 Calendar: day, week (Monday to Sunday) and month views; drag a one-time task to move it.
 import { useState } from "react";
 import { format } from "date-fns";
 import { Link } from "react-router-dom";
-import { addDays, addMonths, fromISO, weekDays } from "../../domain/services/DateUtils";
+import { addDays, addMonths, fromISO, monthGrid, weekDays } from "../../domain/services/DateUtils";
 import { useTasks } from "../../viewmodels/context/TaskContext";
+import { useSchedule } from "../../viewmodels/hooks/useSchedule";
 import { MonthGrid } from "../components/calendar/MonthGrid";
 import { TimeGrid } from "../components/calendar/TimeGrid";
 import { ChevronLeft, ChevronRight, PlusIcon } from "../components/common/icons";
@@ -26,13 +28,37 @@ function rangeTitle(view: View, anchor: string): string {
     : `${format(start, "MMM d")} – ${format(end, "MMM d, yyyy")}`;
 }
 
+/** The visible days of a view. */
+function visibleDays(view: View, anchor: string): string[] {
+  if (view === "day") return [anchor];
+  if (view === "week") return weekDays(anchor);
+  return monthGrid(anchor).flat();
+}
+
 export default function CalendarPage() {
-  const { today } = useTasks();
+  const { today, moveTask, setError } = useTasks();
   const [view, setView] = useState<View>("week");
   const [anchor, setAnchor] = useState(today);
+  const days = visibleDays(view, anchor);
+  const { visible, error } = useSchedule(days[0]!, days[days.length - 1]!);
+  const [notice, setNotice] = useState<string | null>(null);
 
   function step(dir: 1 | -1) {
     setAnchor((a) => (view === "day" ? addDays(a, dir) : view === "week" ? addDays(a, 7 * dir) : addMonths(a, dir)));
+  }
+
+  async function onMove(key: string, to: string) {
+    setNotice(null);
+    const [taskId, from] = key.split("|");
+    const item = visible.find((i) => i.task.id === taskId && i.occurrence.date === from);
+    if (!item || from === to) return;
+    try {
+      await moveTask(item.task, from!, to);
+    } catch (e) {
+      const message = e instanceof Error ? e.message : "Could not move the task.";
+      if (item.task.recurrence) setNotice(message);
+      else setError(message);
+    }
   }
 
   return (
@@ -43,7 +69,7 @@ export default function CalendarPage() {
           <p className="mt-2 text-sm text-muted">Make space for the work that matters.</p>
         </div>
         <Link
-          to="/tasks/new"
+          to={`/tasks/new?date=${view === "day" ? anchor : today}`}
           className="flex h-11 shrink-0 items-center gap-2 rounded-lg bg-brand px-5 text-sm font-semibold text-white transition hover:bg-brand/90"
         >
           <PlusIcon /> New task
@@ -88,24 +114,31 @@ export default function CalendarPage() {
         </div>
       </div>
 
+      {(notice || error) && (
+        <div role="alert" className="mt-5 flex items-center justify-between gap-4 rounded-xl bg-amber-soft px-5 py-3.5 text-sm text-amber-ink">
+          <p>{notice ?? error}</p>
+          {notice && (
+            <button type="button" onClick={() => setNotice(null)} className="shrink-0 cursor-pointer text-xs font-semibold hover:underline">
+              Dismiss
+            </button>
+          )}
+        </div>
+      )}
+
       <div className="mt-5">
         {view === "month" ? (
-          <MonthGrid anchor={anchor} />
+          <MonthGrid anchor={anchor} items={visible} onMove={onMove} />
         ) : (
-          <TimeGrid days={view === "day" ? [anchor] : weekDays(anchor)} />
+          <TimeGrid days={days} items={visible} onMove={onMove} />
         )}
       </div>
 
       <div className="mt-4 space-y-1 text-xs text-muted">
-        <p>Drag a task to another day to reschedule it.</p>
+        <p>Drag a one-time task to another day to move it.</p>
         <p>
-          <RepeatHint /> Recurring tasks appear on every day they repeat.
+          <span aria-hidden="true">↻</span> Recurring tasks appear on every day they repeat and follow their schedule.
         </p>
       </div>
     </div>
   );
-}
-
-function RepeatHint() {
-  return <span aria-hidden="true">↻</span>;
 }

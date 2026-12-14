@@ -1,5 +1,7 @@
-// MODEL LAYER – User (abstract) + TeamMember + Administrator (UML: moștenire)
-import { UserRole } from "./Enums";
+// MODEL LAYER – User (abstract) + TeamMember + Administrator.
+// The role comes from the user's `profiles` row, never from the auth session.
+import type { UserRole } from "./Enums";
+import type { Task } from "./Task";
 
 export interface UserProps {
   userId: string;
@@ -19,10 +21,22 @@ export abstract class User {
     this.email = props.email;
   }
 
-  /** Permisiuni folosite de RoleGuard (RBAC). */
-  abstract canManageProjects(): boolean;
-  abstract canManageTeam(): boolean;
-  abstract canEditTask(assigneeIds: readonly string[]): boolean;
+  abstract isAdmin(): boolean;
+
+  /** A task's editors are its creator, its assignees and every admin. */
+  canEditTask(task: Pick<Task, "createdBy" | "assigneeIds">): boolean {
+    return this.isAdmin() || task.createdBy === this.userId || task.assigneeIds.includes(this.userId);
+  }
+
+  /** Deleting: the creator or an admin. */
+  canDeleteTask(task: Pick<Task, "createdBy">): boolean {
+    return this.isAdmin() || task.createdBy === this.userId;
+  }
+
+  /** Comments: the author or an admin may delete. */
+  canDeleteComment(authorId: string): boolean {
+    return this.isAdmin() || authorId === this.userId;
+  }
 
   get initials(): string {
     return this.fullName
@@ -35,53 +49,26 @@ export abstract class User {
 }
 
 export class TeamMember extends User {
-  readonly role = UserRole.TEAM_MEMBER;
-  readonly department: string;
-  readonly activeWorkloadMinutes: number;
-
-  constructor(props: UserProps & { department?: string; activeWorkloadMinutes?: number }) {
+  readonly role = "member" as const;
+  constructor(props: UserProps) {
     super(props);
-    this.department = props.department ?? "";
-    this.activeWorkloadMinutes = props.activeWorkloadMinutes ?? 0;
   }
-
-  canManageProjects(): boolean {
+  isAdmin(): boolean {
     return false;
-  }
-  canManageTeam(): boolean {
-    return false;
-  }
-  /** Un membru poate edita doar task-urile care îi sunt atribuite. */
-  canEditTask(assigneeIds: readonly string[]): boolean {
-    return assigneeIds.includes(this.userId);
   }
 }
 
 export class Administrator extends User {
-  readonly role = UserRole.ADMINISTRATOR;
-  readonly adminLevel: number;
-
-  constructor(props: UserProps & { adminLevel?: number }) {
+  readonly role = "admin" as const;
+  constructor(props: UserProps) {
     super(props);
-    this.adminLevel = props.adminLevel ?? 1;
   }
-
-  canManageProjects(): boolean {
-    return true;
-  }
-  canManageTeam(): boolean {
-    return true;
-  }
-  /** overrideAnyTeamTask(): administratorul poate edita orice task. */
-  canEditTask(): boolean {
+  isAdmin(): boolean {
     return true;
   }
 }
 
-/** Factory Method: construiește subclasa corectă pornind de la rolul din baza de date. */
-export function createUser(
-  props: UserProps & { role: UserRole | string; department?: string; adminLevel?: number },
-): User {
-  if (props.role === UserRole.ADMINISTRATOR) return new Administrator(props);
-  return new TeamMember(props);
+/** Factory Method: builds the right subclass from the role in the database. */
+export function createUser(props: UserProps & { role: UserRole | string }): User {
+  return props.role === "admin" ? new Administrator(props) : new TeamMember(props);
 }

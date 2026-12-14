@@ -1,8 +1,7 @@
 import { BrowserRouter, Navigate, Route, Routes } from "react-router-dom";
-import { UserRole } from "./domain/models/Enums";
 import { AuthProvider } from "./viewmodels/context/AuthContext";
 import { TaskProvider } from "./viewmodels/context/TaskContext";
-import { RoleGuard } from "./views/components/common/RoleGuard";
+import { AdminOnly, RoleGuard } from "./views/components/common/RoleGuard";
 import { AppShell } from "./views/components/layout/AppShell";
 import AdministrationPage from "./views/pages/AdministrationPage";
 import BacklogPage from "./views/pages/BacklogPage";
@@ -21,7 +20,7 @@ export default function App() {
           <Route path="/login" element={<LoginPage />} />
           <Route path="/signup" element={<SignupPage />} />
 
-          {/* zona autentificată: același TaskProvider pentru toate view-urile */}
+          {/* signed-in area: one TaskProvider for every view */}
           <Route
             element={
               <RoleGuard>
@@ -40,9 +39,9 @@ export default function App() {
             <Route
               path="/admin"
               element={
-                <RoleGuard allow={[UserRole.ADMINISTRATOR]}>
+                <AdminOnly>
                   <AdministrationPage />
-                </RoleGuard>
+                </AdminOnly>
               }
             />
           </Route>

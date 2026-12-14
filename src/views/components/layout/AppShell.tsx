@@ -6,7 +6,7 @@ import { Topbar } from "./Topbar";
 
 export function AppShell() {
   const [menuOpen, setMenuOpen] = useState(false);
-  const { loading, error, clearError } = useTasks();
+  const { loading, error, setError } = useTasks();
 
   return (
     <div className="flex min-h-screen bg-paper">
@@ -32,7 +32,7 @@ export function AppShell() {
               className="mx-auto mb-6 flex max-w-[1180px] items-start justify-between gap-4 rounded-xl bg-rose-soft px-5 py-3.5 text-sm text-rose-ink"
             >
               <p>{error}</p>
-              <button type="button" onClick={clearError} className="shrink-0 cursor-pointer text-xs font-semibold hover:underline">
+              <button type="button" onClick={() => setError(null)} className="shrink-0 cursor-pointer text-xs font-semibold hover:underline">
                 Dismiss
               </button>
             </div>

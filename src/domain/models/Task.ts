@@ -1,26 +1,57 @@
-// MODEL LAYER – Task, Project, Subtask (conform diagramei UML)
-import { PriorityLevel, RecurrenceFrequency, TaskStatusName, UserRole } from "./Enums";
+// MODEL LAYER – the shared TaskFlow data model (tables of the public schema).
+// Dates are "YYYY-MM-DD" local calendar days, times "HH:mm", timestamps ISO 8601.
+import type { Priority, RecurrenceFrequency, UserRole } from "./Enums";
 
-export enum TaskType {
-  DEVELOPMENT = "Development",
-  PLANNING = "Planning",
-  DESIGN = "Design",
-  MEETING = "Meeting",
+/** A row of `tasks` with its assignees. A task's days live in task_occurrences. */
+export interface Task {
+  id: string;
+  taskNumber: number;
+  title: string;
+  description: string;
+  priority: Priority;
+  estimatedMinutes: number;
+  typeId: string | null;
+  projectId: string | null;
+  /** null = one-time task */
+  recurrence: RecurrenceFrequency | null;
+  /** one-time: the original day; recurring: the first day */
+  startDate: string;
+  /** optional time of day for calendar views, "HH:mm" */
+  startTime: string | null;
+  createdBy: string;
+  createdAt: string;
+  escalatedOn: string | null;
+  escalatedFromDate: string | null;
+  escalatedFromPriority: Priority | null;
+  assigneeIds: string[];
 }
 
-export const TASK_TYPES: TaskType[] = Object.values(TaskType);
+/** One scheduled day of a task with its own status. */
+export interface TaskOccurrence {
+  taskId: string;
+  date: string;
+  statusId: string;
+}
 
-/** Ordinea coloanelor din Daily board. */
-export const STATUS_ORDER: TaskStatusName[] = [
-  TaskStatusName.TODO,
-  TaskStatusName.IN_PROGRESS,
-  TaskStatusName.COMPLETED,
-];
+/** A task paired with its occurrence on one day (stored, or a computed recurring day). */
+export interface ScheduledTask {
+  task: Task;
+  occurrence: TaskOccurrence;
+}
 
-export interface Subtask {
+/** A Kanban column. */
+export interface TaskStatus {
   id: string;
-  title: string;
-  done: boolean;
+  name: string;
+  sortOrder: number;
+  isDone: boolean;
+  isDefault: boolean;
+}
+
+export interface TaskType {
+  id: string;
+  name: string;
+  colorHex: string;
 }
 
 export interface Project {
@@ -28,64 +59,52 @@ export interface Project {
   name: string;
   description: string;
   color: string;
-  archived: boolean;
+  isArchived: boolean;
+  createdAt: string;
 }
 
-export interface WorkspaceMember {
+export interface Member {
   id: string;
-  name: string; // format scurt: "Elena K."
   fullName: string;
   email: string;
   role: UserRole;
+  isActive: boolean;
+  createdAt: string;
 }
 
-export interface TaskNote {
+export interface Subtask {
+  id: string;
+  taskId: string;
+  title: string;
+  isDone: boolean;
+  createdAt: string;
+}
+
+export interface Comment {
   id: string;
   taskId: string;
   authorId: string;
-  body: string;
-  createdAt: string; // ISO timestamp
+  text: string;
+  createdAt: string;
 }
 
-/** Datele sunt ISO "YYYY-MM-DD", orele "HH:mm" (fără probleme de fus orar). */
-export interface Task {
-  id: string;
-  code: string; // ex. "TF-101"
+/** The parameters of the create_task database function. */
+export interface NewTaskInput {
   title: string;
   description: string;
-  type: TaskType;
-  projectId: string;
-  priority: PriorityLevel;
-  status: TaskStatusName;
-  assigneeIds: string[];
-  scheduledDate: string;
-  startTime: string;
-  durationMinutes: number;
+  priority: Priority;
+  estimatedMinutes: number;
+  typeId: string | null;
+  projectId: string | null;
   recurrence: RecurrenceFrequency | null;
-  subtasks: Subtask[];
-  createdBy: string;
+  startDate: string;
+  startTime: string | null;
+  assigneeIds: string[];
 }
 
-/** Datele din formularul "New task": subtaskurile sunt doar titluri, restul îl completează baza de date. */
-export type NewTaskInput = Omit<Task, "id" | "code" | "status" | "createdBy" | "subtasks"> & {
-  subtasks: string[];
-};
-
-/** Câmpurile care se pot modifica pe un task existent (pagina Task details, board, calendar). */
-export type TaskPatch = Partial<
-  Pick<
-    Task,
-    | "title"
-    | "description"
-    | "type"
-    | "projectId"
-    | "priority"
-    | "status"
-    | "scheduledDate"
-    | "startTime"
-    | "durationMinutes"
-    | "recurrence"
-  >
+/** The only task columns a client may change after creation. */
+export type TaskEdit = Partial<
+  Pick<Task, "title" | "description" | "priority" | "estimatedMinutes" | "typeId" | "projectId">
 >;
 
 export interface ProjectInput {
@@ -94,8 +113,7 @@ export interface ProjectInput {
   color: string;
 }
 
-export interface Workspace {
-  projects: Project[];
-  members: WorkspaceMember[];
-  tasks: Task[];
+export interface TaskTypeInput {
+  name: string;
+  colorHex: string;
 }

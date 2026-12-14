@@ -1,61 +1,77 @@
-// VIEWMODEL LAYER – TaskContext: stare partajată între Daily board, Backlog, Calendar, Task details
-// și Administration. O singură sursă de adevăr => o modificare apare imediat în toate view-urile.
-// Modificările simple sunt "optimiste" (UI se schimbă imediat); dacă baza de date refuză, se reîncarcă datele.
+// VIEWMODEL LAYER – TaskContext: shared state of the signed-in workspace.
+// Holds the reference data (statuses, types, projects, members) kept current through Realtime,
+// the filters, the permission checks and every write. Task lists themselves are loaded per screen
+// with useSchedule / useBacklog / useTaskDetail (see hooks/), as the shared backend guide describes.
 import {
   createContext, useCallback, useContext, useEffect, useMemo, useState, type ReactNode,
 } from "react";
-import { TaskStatusName, type UserRole } from "../../domain/models/Enums";
+import type { UserRole } from "../../domain/models/Enums";
 import type {
-  NewTaskInput, Project, ProjectInput, Task, TaskNote, TaskPatch, WorkspaceMember,
+  Member, NewTaskInput, Project, ProjectInput, Task, TaskEdit, TaskStatus, TaskType, TaskTypeInput,
 } from "../../domain/models/Task";
-import type { User } from "../../domain/models/User";
-import type { RescheduleNotice } from "../../domain/services/AutoRescheduleService";
+import { createUser, type User } from "../../domain/models/User";
 import { todayISO } from "../../domain/services/DateUtils";
-import { EMPTY_FILTERS, filterTasks, type TaskFilters } from "../../domain/services/TaskFilter";
+import { shortName } from "../../domain/services/Formatting";
+import { doneStatusIds, isStatusNameTaken, orderForNewStatus, sortStatuses } from "../../domain/services/StatusOrder";
+import { EMPTY_FILTERS, type TaskFilters } from "../../domain/services/TaskFilter";
 import { taskRepository } from "../../infrastructure/api/SupabaseTaskRepository";
-import type { TaskRepository } from "../../infrastructure/api/TaskRepository";
+import type { RealtimeTable, TaskRepository } from "../../infrastructure/api/TaskRepository";
 import { useAuth } from "./AuthContext";
 
+export const RECURRING_MOVE_REFUSAL = "Recurring tasks follow their schedule and can't be moved.";
+
 interface TaskContextValue {
+  repository: TaskRepository;
+  /** Bumped after each of this client's own writes, so the loaded lists reload. */
+  dataVersion: number;
   loading: boolean;
   error: string | null;
-  clearError: () => void;
+  setError: (message: string | null) => void;
   today: string;
+  /** The signed-in user, with the role from their current profiles row. */
+  me: User;
 
-  projects: Project[]; // toate (inclusiv arhivate)
+  statuses: TaskStatus[]; // in workflow order
+  doneIds: Set<string>;
+  types: TaskType[];
+  projects: Project[]; // all, archived included
   activeProjects: Project[];
-  members: WorkspaceMember[];
-  tasks: Task[];
-  visibleTasks: Task[]; // după filtre
+  members: Member[]; // all, removed included
+  activeMembers: Member[];
+
   filters: TaskFilters;
   setFilters: (patch: Partial<TaskFilters>) => void;
   resetFilters: () => void;
 
-  notices: RescheduleNotice[];
-  dismissNotices: () => void;
-
-  /** RBAC: administratorul editează orice; membrul doar taskurile lui (asignat sau creat de el). */
   canEdit: (task: Task) => boolean;
   canDelete: (task: Task) => boolean;
 
-  moveTask: (id: string, status: TaskStatusName) => void;
-  rescheduleTask: (id: string, date: string) => void;
-  updateTask: (id: string, patch: TaskPatch) => void;
-  addTask: (input: NewTaskInput) => Promise<Task>;
-  removeTask: (id: string) => Promise<void>;
+  // tasks
+  createTask: (input: NewTaskInput) => Promise<Task>;
+  updateTask: (id: string, edit: TaskEdit) => Promise<void>;
+  deleteTask: (id: string) => Promise<void>;
+  setAssignees: (taskId: string, userIds: string[]) => Promise<void>;
+  setStatus: (taskId: string, date: string, statusId: string) => Promise<void>;
+  /** Moves a one-time task's day. Refuses recurring tasks. */
+  moveTask: (task: Task, from: string, to: string) => Promise<void>;
 
-  addSubtask: (taskId: string, title: string) => Promise<void>;
-  toggleSubtask: (taskId: string, subtaskId: string) => void;
-  removeSubtask: (taskId: string, subtaskId: string) => void;
+  // statuses
+  addStatus: (name: string) => Promise<void>;
+  renameStatus: (id: string, name: string) => Promise<void>;
+  deleteStatus: (id: string) => Promise<void>;
 
-  listNotes: (taskId: string) => Promise<TaskNote[]>;
-  addNote: (taskId: string, body: string) => Promise<TaskNote>;
-
+  // administration
   createProject: (input: ProjectInput) => Promise<void>;
-  updateProject: (id: string, patch: Partial<ProjectInput> & { archived?: boolean }) => void;
-  setMemberRole: (userId: string, role: UserRole) => void;
+  updateProject: (id: string, patch: Partial<ProjectInput> & { isArchived?: boolean }) => Promise<void>;
+  createTaskType: (input: TaskTypeInput) => Promise<void>;
+  updateTaskType: (id: string, patch: Partial<TaskTypeInput>) => Promise<void>;
+  setMemberRole: (userId: string, role: UserRole) => Promise<void>;
+  setMemberActive: (userId: string, isActive: boolean) => Promise<void>;
 
+  // lookups
   projectOf: (task: Task) => Project | undefined;
+  typeOf: (task: Task) => TaskType | undefined;
+  statusName: (id: string) => string;
   memberName: (id: string) => string;
   memberFullName: (id: string) => string;
 }
@@ -80,6 +96,31 @@ export function TaskProvider({
 
 const messageOf = (e: unknown) => (e instanceof Error ? e.message : "Something went wrong.");
 
+/** Loads one list of reference data and reloads it on every realtime change of its table. */
+function useReferenceList<T>(repository: TaskRepository, table: RealtimeTable, load: () => Promise<T[]>) {
+  const [items, setItems] = useState<T[]>([]);
+  const [loaded, setLoaded] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+
+  const reload = useCallback(async () => {
+    try {
+      setItems(await load());
+      setError(null);
+    } catch (e) {
+      setError(messageOf(e));
+    } finally {
+      setLoaded(true);
+    }
+  }, [repository]);
+
+  useEffect(() => {
+    void reload();
+    return repository.subscribe([table], () => void reload());
+  }, [repository, table, reload]);
+
+  return { items, loaded, error, reload };
+}
+
 function TaskProviderInner({
   user,
   repository,
@@ -89,231 +130,213 @@ function TaskProviderInner({
   repository: TaskRepository;
   children: ReactNode;
 }) {
+  const { signOut } = useAuth();
   const [today] = useState(todayISO);
-  const [loading, setLoading] = useState(true);
+  const [dataVersion, setDataVersion] = useState(0);
   const [error, setError] = useState<string | null>(null);
-  const [projects, setProjects] = useState<Project[]>([]);
-  const [members, setMembers] = useState<WorkspaceMember[]>([]);
-  const [tasks, setTasks] = useState<Task[]>([]);
-  const [notices, setNotices] = useState<RescheduleNotice[]>([]);
+  const [overdueDone, setOverdueDone] = useState(false);
   const [filters, setFiltersState] = useState<TaskFilters>(EMPTY_FILTERS);
 
-  // ---- încărcare --------------------------------------------------------------------------
-  const reload = useCallback(async () => {
-    const ws = await repository.load();
-    setProjects(ws.projects);
-    setMembers(ws.members);
-    setTasks(ws.tasks);
-  }, [repository]);
+  const statusList = useReferenceList(repository, "task_statuses", () => repository.loadStatuses());
+  const typeList = useReferenceList(repository, "task_types", () => repository.loadTypes());
+  const projectList = useReferenceList(repository, "projects", () => repository.loadProjects());
+  const memberList = useReferenceList(repository, "profiles", () => repository.loadMembers());
 
+  // The end-of-day rule: run by the database every hour, and by each client when its main
+  // screen opens, with the device's local date. Clients never move or escalate tasks themselves.
   useEffect(() => {
     let active = true;
-    (async () => {
-      try {
-        // întâi mutăm taskurile întârziate (Auto Reschedule), apoi citim datele
-        const moved = await repository.rescheduleOverdue(today).catch(() => [] as RescheduleNotice[]);
-        const ws = await repository.load();
-        if (!active) return;
-        setProjects(ws.projects);
-        setMembers(ws.members);
-        setTasks(ws.tasks);
-        setNotices(moved);
-      } catch (e) {
-        if (active) setError(`Could not load your workspace: ${messageOf(e)}`);
-      } finally {
-        if (active) setLoading(false);
-      }
-    })();
+    repository
+      .processOverdueTasks(today)
+      .catch((e) => active && setError(`Could not run the end-of-day rule: ${messageOf(e)}`))
+      .finally(() => active && setOverdueDone(true));
     return () => {
       active = false;
     };
   }, [repository, today]);
 
-  /** Rulează acțiunea în baza de date; dacă eșuează, arată eroarea și readuce datele reale. */
-  const persist = useCallback(
-    (action: () => Promise<unknown>) => {
-      action().catch(async (e) => {
-        setError(messageOf(e));
-        try {
-          await reload();
-        } catch {
-          /* rămâne mesajul de eroare */
-        }
-      });
-    },
-    [reload],
-  );
+  const loading =
+    !overdueDone || !statusList.loaded || !typeList.loaded || !projectList.loaded || !memberList.loaded;
+  const loadError = statusList.error ?? typeList.error ?? projectList.error ?? memberList.error;
 
-  // ---- filtre -----------------------------------------------------------------------------
+  // ---- current user -----------------------------------------------------------------------
+  const myProfile = memberList.items.find((m) => m.id === user.userId);
+  const me = useMemo(
+    () =>
+      myProfile
+        ? createUser({ userId: user.userId, fullName: myProfile.fullName, email: user.email, role: myProfile.role })
+        : user,
+    [user, myProfile],
+  );
+  // An admin removed this member while they were signed in.
+  useEffect(() => {
+    if (myProfile && !myProfile.isActive) void signOut();
+  }, [myProfile, signOut]);
+
+  // ---- derived reference data -------------------------------------------------------------
+  const statuses = useMemo(() => sortStatuses(statusList.items), [statusList.items]);
+  const doneIds = useMemo(() => doneStatusIds(statuses), [statuses]);
+  const types = typeList.items;
+  const projects = projectList.items;
+  const members = memberList.items;
+  const activeProjects = useMemo(() => projects.filter((p) => !p.isArchived), [projects]);
+  const activeMembers = useMemo(() => members.filter((m) => m.isActive), [members]);
+
+  // ---- filters ----------------------------------------------------------------------------
   const setFilters = useCallback(
     (patch: Partial<TaskFilters>) => setFiltersState((f) => ({ ...f, ...patch })),
     [],
   );
   const resetFilters = useCallback(() => setFiltersState(EMPTY_FILTERS), []);
-  const dismissNotices = useCallback(() => setNotices([]), []);
-  const clearError = useCallback(() => setError(null), []);
 
-  // ---- permisiuni -------------------------------------------------------------------------
-  const canEdit = useCallback(
-    (t: Task) => user.canEditTask(t.assigneeIds) || t.createdBy === user.userId,
-    [user],
-  );
-  const canDelete = useCallback(
-    (t: Task) => user.canManageProjects() || t.createdBy === user.userId,
-    [user],
-  );
+  // ---- permissions (mirror of row-level security; the database enforces them) -------------
+  const canEdit = useCallback((t: Task) => me.canEditTask(t), [me]);
+  const canDelete = useCallback((t: Task) => me.canDeleteTask(t), [me]);
 
-  // ---- taskuri ----------------------------------------------------------------------------
+  /** Runs a write, then makes every loaded list reload. Errors propagate to the caller. */
+  const write = useCallback(async (action: () => Promise<unknown>) => {
+    try {
+      await action();
+    } finally {
+      setDataVersion((v) => v + 1);
+    }
+  }, []);
+
+  // ---- tasks ------------------------------------------------------------------------------
+  const createTask = useCallback(
+    async (input: NewTaskInput) => {
+      let created: Task | null = null;
+      await write(async () => {
+        created = await repository.createTask(input);
+      });
+      return created!;
+    },
+    [repository, write],
+  );
   const updateTask = useCallback(
-    (id: string, patch: TaskPatch) => {
-      const current = tasks.find((t) => t.id === id);
-      if (!current || !canEdit(current)) return;
-      setTasks((prev) => prev.map((t) => (t.id === id ? { ...t, ...patch } : t)));
-      persist(() => repository.updateTask(id, patch));
-    },
-    [tasks, canEdit, persist, repository],
+    (id: string, edit: TaskEdit) => write(() => repository.updateTask(id, edit)),
+    [repository, write],
   );
-
+  const deleteTask = useCallback((id: string) => write(() => repository.deleteTask(id)), [repository, write]);
+  const setAssignees = useCallback(
+    (taskId: string, userIds: string[]) => write(() => repository.setTaskAssignees(taskId, userIds)),
+    [repository, write],
+  );
+  const setStatus = useCallback(
+    (taskId: string, date: string, statusId: string) =>
+      write(() => repository.setOccurrenceStatus(taskId, date, statusId)),
+    [repository, write],
+  );
   const moveTask = useCallback(
-    (id: string, status: TaskStatusName) => updateTask(id, { status }),
-    [updateTask],
-  );
-  const rescheduleTask = useCallback(
-    (id: string, date: string) => updateTask(id, { scheduledDate: date }),
-    [updateTask],
-  );
-
-  const addTask = useCallback(
-    async (input: NewTaskInput): Promise<Task> => {
-      const task = await repository.createTask(input, user.userId);
-      setTasks((prev) => [...prev, task]);
-      return task;
+    async (task: Task, from: string, to: string) => {
+      if (task.recurrence) throw new Error(RECURRING_MOVE_REFUSAL);
+      if (from === to) return;
+      await write(() => repository.moveOccurrence(task.id, from, to));
     },
-    [repository, user.userId],
+    [repository, write],
   );
 
-  const removeTask = useCallback(
+  // ---- statuses ---------------------------------------------------------------------------
+  const addStatus = useCallback(
+    async (name: string) => {
+      const n = name.trim();
+      if (!n) throw new Error("Enter a status name.");
+      if (isStatusNameTaken(statuses, n)) throw new Error("A status with this name already exists.");
+      await repository.addStatus(n, orderForNewStatus(statuses));
+      await statusList.reload();
+    },
+    [repository, statuses, statusList],
+  );
+  const renameStatus = useCallback(
+    async (id: string, name: string) => {
+      const n = name.trim();
+      if (!n) throw new Error("Enter a status name.");
+      if (isStatusNameTaken(statuses, n, id)) throw new Error("A status with this name already exists.");
+      await repository.renameStatus(id, n);
+      await statusList.reload();
+    },
+    [repository, statuses, statusList],
+  );
+  const deleteStatus = useCallback(
     async (id: string) => {
-      await repository.deleteTask(id);
-      setTasks((prev) => prev.filter((t) => t.id !== id));
+      await write(() => repository.deleteStatus(id));
+      await statusList.reload();
     },
-    [repository],
+    [repository, write, statusList],
   );
 
-  // ---- subtaskuri -------------------------------------------------------------------------
-  const addSubtask = useCallback(
-    async (taskId: string, title: string) => {
-      const current = tasks.find((t) => t.id === taskId);
-      const sub = await repository.addSubtask(taskId, title, current?.subtasks.length ?? 0);
-      setTasks((prev) => prev.map((t) => (t.id === taskId ? { ...t, subtasks: [...t.subtasks, sub] } : t)));
-    },
-    [tasks, repository],
-  );
-
-  const toggleSubtask = useCallback(
-    (taskId: string, subtaskId: string) => {
-      const sub = tasks.find((t) => t.id === taskId)?.subtasks.find((s) => s.id === subtaskId);
-      if (!sub) return;
-      const done = !sub.done;
-      setTasks((prev) =>
-        prev.map((t) =>
-          t.id === taskId
-            ? { ...t, subtasks: t.subtasks.map((s) => (s.id === subtaskId ? { ...s, done } : s)) }
-            : t,
-        ),
-      );
-      persist(() => repository.setSubtaskDone(subtaskId, done));
-    },
-    [tasks, persist, repository],
-  );
-
-  const removeSubtask = useCallback(
-    (taskId: string, subtaskId: string) => {
-      setTasks((prev) =>
-        prev.map((t) =>
-          t.id === taskId ? { ...t, subtasks: t.subtasks.filter((s) => s.id !== subtaskId) } : t,
-        ),
-      );
-      persist(() => repository.deleteSubtask(subtaskId));
-    },
-    [persist, repository],
-  );
-
-  // ---- note -------------------------------------------------------------------------------
-  const listNotes = useCallback((taskId: string) => repository.listNotes(taskId), [repository]);
-  const addNote = useCallback(
-    (taskId: string, body: string) => repository.addNote(taskId, user.userId, body),
-    [repository, user.userId],
-  );
-
-  // ---- administrare -----------------------------------------------------------------------
+  // ---- administration ---------------------------------------------------------------------
   const createProject = useCallback(
     async (input: ProjectInput) => {
-      const project = await repository.createProject(input);
-      setProjects((prev) => [...prev, project]);
+      await repository.createProject(input);
+      await projectList.reload();
     },
-    [repository],
+    [repository, projectList],
   );
-
   const updateProject = useCallback(
-    (id: string, patch: Partial<ProjectInput> & { archived?: boolean }) => {
-      setProjects((prev) => prev.map((p) => (p.id === id ? { ...p, ...patch } : p)));
-      persist(() => repository.updateProject(id, patch));
+    async (id: string, patch: Partial<ProjectInput> & { isArchived?: boolean }) => {
+      await repository.updateProject(id, patch);
+      await projectList.reload();
     },
-    [persist, repository],
+    [repository, projectList],
   );
-
+  const createTaskType = useCallback(
+    async (input: TaskTypeInput) => {
+      await repository.createTaskType(input);
+      await typeList.reload();
+    },
+    [repository, typeList],
+  );
+  const updateTaskType = useCallback(
+    async (id: string, patch: Partial<TaskTypeInput>) => {
+      await repository.updateTaskType(id, patch);
+      await typeList.reload();
+    },
+    [repository, typeList],
+  );
   const setMemberRole = useCallback(
-    (userId: string, role: UserRole) => {
-      setMembers((prev) => prev.map((m) => (m.id === userId ? { ...m, role } : m)));
-      persist(() => repository.setMemberRole(userId, role));
+    async (userId: string, role: UserRole) => {
+      try {
+        await repository.setMemberRole(userId, role);
+      } finally {
+        await memberList.reload();
+      }
     },
-    [persist, repository],
+    [repository, memberList],
+  );
+  const setMemberActive = useCallback(
+    async (userId: string, isActive: boolean) => {
+      try {
+        await write(() => repository.setMemberActive(userId, isActive));
+      } finally {
+        await memberList.reload();
+      }
+    },
+    [repository, write, memberList],
   );
 
-  // ---- derivate ---------------------------------------------------------------------------
-  const visibleTasks = useMemo(
-    () => filterTasks(tasks, filters, user.userId),
-    [tasks, filters, user.userId],
-  );
-  const activeProjects = useMemo(() => projects.filter((p) => !p.archived), [projects]);
-
+  // ---- lookups ----------------------------------------------------------------------------
   const projectOf = useCallback((t: Task) => projects.find((p) => p.id === t.projectId), [projects]);
-  const memberName = useCallback(
-    (id: string) => members.find((m) => m.id === id)?.name ?? "Unknown",
-    [members],
-  );
+  const typeOf = useCallback((t: Task) => types.find((x) => x.id === t.typeId), [types]);
+  const statusName = useCallback((id: string) => statuses.find((s) => s.id === id)?.name ?? id, [statuses]);
   const memberFullName = useCallback(
     (id: string) => members.find((m) => m.id === id)?.fullName ?? "Unknown",
     [members],
   );
+  const memberName = useCallback((id: string) => shortName(memberFullName(id)), [memberFullName]);
 
-  const value = useMemo<TaskContextValue>(
-    () => ({
-      loading, error, clearError, today,
-      projects, activeProjects, members, tasks, visibleTasks,
-      filters, setFilters, resetFilters,
-      notices, dismissNotices,
-      canEdit, canDelete,
-      moveTask, rescheduleTask, updateTask, addTask, removeTask,
-      addSubtask, toggleSubtask, removeSubtask,
-      listNotes, addNote,
-      createProject, updateProject, setMemberRole,
-      projectOf, memberName, memberFullName,
-    }),
-    [
-      loading, error, clearError, today,
-      projects, activeProjects, members, tasks, visibleTasks,
-      filters, setFilters, resetFilters,
-      notices, dismissNotices,
-      canEdit, canDelete,
-      moveTask, rescheduleTask, updateTask, addTask, removeTask,
-      addSubtask, toggleSubtask, removeSubtask,
-      listNotes, addNote,
-      createProject, updateProject, setMemberRole,
-      projectOf, memberName, memberFullName,
-    ],
-  );
+  const value: TaskContextValue = {
+    repository, dataVersion, loading,
+    error: error ?? (loadError ? `Could not load your workspace: ${loadError}` : null),
+    setError, today, me,
+    statuses, doneIds, types, projects, activeProjects, members, activeMembers,
+    filters, setFilters, resetFilters,
+    canEdit, canDelete,
+    createTask, updateTask, deleteTask, setAssignees, setStatus, moveTask,
+    addStatus, renameStatus, deleteStatus,
+    createProject, updateProject, createTaskType, updateTaskType, setMemberRole, setMemberActive,
+    projectOf, typeOf, statusName, memberName, memberFullName,
+  };
 
   return <TaskContext.Provider value={value}>{children}</TaskContext.Provider>;
 }

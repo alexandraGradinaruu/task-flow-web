@@ -1,15 +1,17 @@
+// UC-01/UC-02/UC-03 Create a task – always through the create_task database function.
+// Defaults: priority medium, 30 minutes, one-time, on the selected day, no type, no project,
+// and the signed-in user as the only assignee.
 import { useState, type FormEvent, type ReactNode } from "react";
-import { Link, useNavigate } from "react-router-dom";
-import { PriorityLevel, RecurrenceFrequency } from "../../domain/models/Enums";
-import { TASK_TYPES, TaskType } from "../../domain/models/Task";
-import { priorityLabel } from "../../domain/services/Formatting";
-import { useAuth } from "../../viewmodels/context/AuthContext";
+import { Link, useNavigate, useSearchParams } from "react-router-dom";
+import { PRIORITIES, RECURRENCES, type Priority, type RecurrenceFrequency } from "../../domain/models/Enums";
+import { formatMinutes, priorityLabel, recurrenceLabel, shortName } from "../../domain/services/Formatting";
 import { useTasks } from "../../viewmodels/context/TaskContext";
 import { ChevronDown, CloseIcon } from "../components/common/icons";
 
-const DURATIONS = [15, 30, 45, 60, 90, 120, 180];
+export const ESTIMATES = [15, 30, 45, 60, 90, 120, 180, 240, 480];
 const INPUT =
   "h-11 w-full rounded-lg border border-line bg-white px-3.5 text-sm text-ink outline-none transition placeholder:text-muted/70 focus:border-brand focus:ring-2 focus:ring-brand/20";
+const ISO_DATE = /^\d{4}-\d{2}-\d{2}$/;
 
 function Field({ label, error, children }: { label: string; error?: string; children: ReactNode }) {
   return (
@@ -27,22 +29,10 @@ function Field({ label, error, children }: { label: string; error?: string; chil
   );
 }
 
-function Select({
-  value,
-  onChange,
-  children,
-}: {
-  value: string;
-  onChange: (v: string) => void;
-  children: ReactNode;
-}) {
+function Select({ value, onChange, children }: { value: string; onChange: (v: string) => void; children: ReactNode }) {
   return (
     <div className="relative">
-      <select
-        value={value}
-        onChange={(e) => onChange(e.target.value)}
-        className={`${INPUT} cursor-pointer appearance-none pr-9`}
-      >
+      <select value={value} onChange={(e) => onChange(e.target.value)} className={`${INPUT} cursor-pointer appearance-none pr-9`}>
         {children}
       </select>
       <ChevronDown className="pointer-events-none absolute right-3 top-1/2 -translate-y-1/2 text-muted" />
@@ -52,18 +42,19 @@ function Select({
 
 export default function NewTaskPage() {
   const navigate = useNavigate();
-  const { user } = useAuth();
-  const { activeProjects: projects, members, today, addTask } = useTasks();
+  const [params] = useSearchParams();
+  const { me, activeProjects, activeMembers, types, today, createTask, repository } = useTasks();
+  const selectedDay = params.get("date");
 
   const [title, setTitle] = useState("");
   const [description, setDescription] = useState("");
-  const [type, setType] = useState<TaskType>(TaskType.PLANNING);
-  const [projectId, setProjectId] = useState(projects[0]?.id ?? "");
-  const [priority, setPriority] = useState<PriorityLevel>(PriorityLevel.MEDIUM);
-  const [duration, setDuration] = useState(60);
-  const [assigneeIds, setAssigneeIds] = useState<string[]>(user ? [user.userId] : []);
-  const [date, setDate] = useState(today);
-  const [startTime, setStartTime] = useState("09:00");
+  const [typeId, setTypeId] = useState("");
+  const [projectId, setProjectId] = useState("");
+  const [priority, setPriority] = useState<Priority>("medium");
+  const [estimate, setEstimate] = useState(30);
+  const [assigneeIds, setAssigneeIds] = useState<string[]>([me.userId]);
+  const [date, setDate] = useState(selectedDay && ISO_DATE.test(selectedDay) ? selectedDay : today);
+  const [startTime, setStartTime] = useState("");
   const [recurrence, setRecurrence] = useState<"" | RecurrenceFrequency>("");
   const [subtasks, setSubtasks] = useState<string[]>([]);
   const [draftSubtask, setDraftSubtask] = useState("");
@@ -87,27 +78,27 @@ export default function NewTaskPage() {
     setSaveError(null);
     const found: typeof errors = {};
     if (!title.trim()) found.title = "Task title is required.";
-    if (assigneeIds.length === 0) found.assignees = "Assign at least one team member.";
-    if (!date) found.date = "Choose a scheduled date.";
+    if (assigneeIds.length === 0) found.assignees = "A task needs at least one assignee.";
+    if (!ISO_DATE.test(date)) found.date = recurrence ? "Choose the first day." : "Choose a day.";
     setErrors(found);
     if (Object.keys(found).length > 0) return;
 
     setSaving(true);
     try {
-      await addTask({
+      const task = await createTask({
         title: title.trim(),
         description: description.trim(),
-        type,
-        projectId,
         priority,
+        estimatedMinutes: estimate,
+        typeId: typeId || null,
+        projectId: projectId || null,
+        recurrence: recurrence || null,
+        startDate: date,
+        startTime: startTime || null,
         assigneeIds,
-        scheduledDate: date,
-        startTime,
-        durationMinutes: duration,
-        recurrence: recurrence === "" ? null : recurrence,
-        subtasks,
       });
-      navigate("/backlog");
+      for (const s of subtasks) await repository.addSubtask(task.id, s);
+      navigate(`/tasks/${task.id}?date=${date}`);
     } catch (err) {
       setSaveError(err instanceof Error ? err.message : "Could not create the task.");
     } finally {
@@ -127,12 +118,7 @@ export default function NewTaskPage() {
 
           <div className="mt-6 space-y-5">
             <Field label="Task title *" error={errors.title}>
-              <input
-                className={INPUT}
-                placeholder="Prepare sprint review"
-                value={title}
-                onChange={(e) => setTitle(e.target.value)}
-              />
+              <input className={INPUT} placeholder="Prepare sprint review" value={title} onChange={(e) => setTitle(e.target.value)} />
             </Field>
 
             <Field label="Description">
@@ -146,16 +132,20 @@ export default function NewTaskPage() {
             </Field>
 
             <div className="grid gap-5 sm:grid-cols-2">
-              <Field label="Task type *">
-                <Select value={type} onChange={(v) => setType(v as TaskType)}>
-                  {TASK_TYPES.map((t) => (
-                    <option key={t}>{t}</option>
+              <Field label="Task type">
+                <Select value={typeId} onChange={setTypeId}>
+                  <option value="">No type</option>
+                  {types.map((t) => (
+                    <option key={t.id} value={t.id}>
+                      {t.name}
+                    </option>
                   ))}
                 </Select>
               </Field>
               <Field label="Project">
                 <Select value={projectId} onChange={setProjectId}>
-                  {projects.map((p) => (
+                  <option value="">No project</option>
+                  {activeProjects.map((p) => (
                     <option key={p.id} value={p.id}>
                       {p.name}
                     </option>
@@ -168,7 +158,7 @@ export default function NewTaskPage() {
               <div>
                 <span className="mb-1.5 block text-xs font-medium text-ink">Priority</span>
                 <div role="radiogroup" aria-label="Priority" className="flex rounded-lg bg-mint/70 p-1">
-                  {Object.values(PriorityLevel).map((p) => (
+                  {PRIORITIES.map((p) => (
                     <button
                       key={p}
                       type="button"
@@ -184,11 +174,11 @@ export default function NewTaskPage() {
                   ))}
                 </div>
               </div>
-              <Field label="Estimated duration">
-                <Select value={String(duration)} onChange={(v) => setDuration(Number(v))}>
-                  {DURATIONS.map((d) => (
+              <Field label="Estimated time">
+                <Select value={String(estimate)} onChange={(v) => setEstimate(Number(v))}>
+                  {ESTIMATES.map((d) => (
                     <option key={d} value={d}>
-                      {d} minutes
+                      {formatMinutes(d)}
                     </option>
                   ))}
                 </Select>
@@ -196,9 +186,9 @@ export default function NewTaskPage() {
             </div>
 
             <div>
-              <span className="mb-1.5 block text-xs font-medium text-ink">Assigned team members *</span>
+              <span className="mb-1.5 block text-xs font-medium text-ink">Assignees *</span>
               <div className="flex flex-wrap gap-2 rounded-lg border border-line p-2.5">
-                {members.map((m) => {
+                {activeMembers.map((m) => {
                   const on = assigneeIds.includes(m.id);
                   return (
                     <button
@@ -210,7 +200,7 @@ export default function NewTaskPage() {
                         on ? "bg-mint font-medium text-brand" : "bg-paper text-muted hover:text-ink"
                       }`}
                     >
-                      {m.name} {on && <span aria-hidden="true">×</span>}
+                      {shortName(m.fullName)} {on && <span aria-hidden="true">×</span>}
                     </button>
                   );
                 })}
@@ -228,21 +218,26 @@ export default function NewTaskPage() {
           <section className="rounded-2xl border border-line bg-white p-6">
             <h2 className="text-base font-semibold text-ink">Schedule</h2>
             <div className="mt-5 space-y-5">
-              <Field label="Scheduled date *" error={errors.date}>
-                <input type="date" className={INPUT} value={date} onChange={(e) => setDate(e.target.value)} />
-              </Field>
-              <Field label="Start time">
-                <input type="time" className={INPUT} value={startTime} onChange={(e) => setStartTime(e.target.value)} />
-              </Field>
               <Field label="Repeat">
                 <Select value={recurrence} onChange={(v) => setRecurrence(v as "" | RecurrenceFrequency)}>
-                  <option value="">Does not repeat</option>
-                  <option value={RecurrenceFrequency.DAILY}>Daily</option>
-                  <option value={RecurrenceFrequency.WEEKLY}>Weekly</option>
+                  <option value="">{recurrenceLabel(null)}</option>
+                  {RECURRENCES.map((r) => (
+                    <option key={r} value={r}>
+                      {recurrenceLabel(r)}
+                    </option>
+                  ))}
                 </Select>
               </Field>
+              <Field label={recurrence ? "First day *" : "Day *"} error={errors.date}>
+                <input type="date" className={INPUT} value={date} onChange={(e) => setDate(e.target.value)} />
+              </Field>
+              <Field label="Start time (optional)">
+                <input type="time" className={INPUT} value={startTime} onChange={(e) => setStartTime(e.target.value)} />
+              </Field>
               <p className="text-xs leading-relaxed text-muted">
-                One-time tasks move to the next day if unfinished at 23:59, with priority raised one level (up to High).
+                {recurrence
+                  ? "Recurring tasks have no end date and can't be moved or changed to one-time later. A missed day stays unfinished."
+                  : "An unfinished one-time task moves to the next day, one priority level higher (up to High)."}
               </p>
             </div>
           </section>
@@ -279,11 +274,7 @@ export default function NewTaskPage() {
                   }
                 }}
               />
-              <button
-                type="button"
-                onClick={addSubtask}
-                className="shrink-0 cursor-pointer text-xs font-medium text-brand hover:underline"
-              >
+              <button type="button" onClick={addSubtask} className="shrink-0 cursor-pointer text-xs font-medium text-brand hover:underline">
                 + Add
               </button>
             </div>
@@ -301,7 +292,7 @@ export default function NewTaskPage() {
         <p className="text-xs text-muted">* Required fields</p>
         <div className="flex gap-3">
           <Link
-            to="/backlog"
+            to="/board"
             className="flex h-11 items-center rounded-lg border border-line bg-white px-6 text-sm font-medium text-ink transition hover:bg-paper"
           >
             Cancel

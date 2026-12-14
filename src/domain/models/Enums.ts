@@ -1,35 +1,21 @@
-// MODEL LAYER – enumerări de domeniu (conform diagramei UML)
+// MODEL LAYER – domain enums. The values are exactly the Postgres enum values of the
+// shared TaskFlow database (see the "TaskFlow shared backend guide"), so they are sent as is.
 
-export enum UserRole {
-  TEAM_MEMBER = "TEAM_MEMBER",
-  ADMINISTRATOR = "ADMINISTRATOR",
-}
+export type UserRole = "member" | "admin";
+export const USER_ROLES: readonly UserRole[] = ["member", "admin"];
 
-export enum PriorityLevel {
-  LOW = "LOW",
-  MEDIUM = "MEDIUM",
-  HIGH = "HIGH",
-}
+/** In order, lowest first (the order of the Postgres enum task_priority). */
+export type Priority = "low" | "medium" | "high";
+export const PRIORITIES: readonly Priority[] = ["low", "medium", "high"];
 
-export enum TaskStatusName {
-  TODO = "To Do",
-  IN_PROGRESS = "In Progress",
-  COMPLETED = "Completed",
-}
+export type RecurrenceFrequency = "daily" | "weekly" | "monthly";
+export const RECURRENCES: readonly RecurrenceFrequency[] = ["daily", "weekly", "monthly"];
 
-export enum RecurrenceFrequency {
-  DAILY = "DAILY",
-  WEEKLY = "WEEKLY",
-  CUSTOM = "CUSTOM",
-}
+/** The only fixed status ids; every other status is read from task_statuses. */
+export const STATUS_TODO = "to-do";
+export const STATUS_IN_PROGRESS = "in-progress";
+export const STATUS_COMPLETED = "completed";
 
-/** escalateOneLevel() din UML: LOW -> MEDIUM -> HIGH (HIGH rămâne HIGH). */
-export function escalateOneLevel(p: PriorityLevel): PriorityLevel {
-  switch (p) {
-    case PriorityLevel.LOW:
-      return PriorityLevel.MEDIUM;
-    case PriorityLevel.MEDIUM:
-    case PriorityLevel.HIGH:
-      return PriorityLevel.HIGH;
-  }
+export function priorityRank(p: Priority): number {
+  return PRIORITIES.indexOf(p);
 }

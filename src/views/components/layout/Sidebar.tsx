@@ -1,6 +1,5 @@
 import type { ComponentType, SVGProps } from "react";
 import { Link, useLocation } from "react-router-dom";
-import { UserRole } from "../../../domain/models/Enums";
 import { useAuth } from "../../../viewmodels/context/AuthContext";
 import { useTasks } from "../../../viewmodels/context/TaskContext";
 import { BoardIcon, CalendarIcon, ChevronDown, FolderIcon, ListIcon } from "../common/icons";
@@ -22,11 +21,11 @@ const NAV: NavItem[] = [
 
 export function Sidebar({ onNavigate }: { onNavigate?: () => void }) {
   const { user, signOut } = useAuth();
-  const { activeProjects } = useTasks();
+  const { activeProjects, me } = useTasks();
   const { pathname } = useLocation();
   if (!user) return null;
 
-  const visible = NAV.filter((i) => !i.adminOnly || user.canManageTeam());
+  const visible = NAV.filter((i) => !i.adminOnly || me.isAdmin());
 
   return (
     <div className="flex h-full flex-col px-4 py-5">
@@ -74,9 +73,9 @@ export function Sidebar({ onNavigate }: { onNavigate?: () => void }) {
       </ul>
 
       <div className="mt-auto border-t border-line px-2 pt-4">
-        <p className="text-sm font-medium text-ink">{user.fullName}</p>
+        <p className="text-sm font-medium text-ink">{me.fullName}</p>
         <p className="text-[11px] text-muted">
-          {user.role === UserRole.ADMINISTRATOR ? "Administrator" : "Team member"}
+          {me.isAdmin() ? "Admin" : "Member"}
         </p>
         <button
           type="button"

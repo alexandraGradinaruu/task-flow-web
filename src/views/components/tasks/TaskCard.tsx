@@ -1,47 +1,56 @@
 import { useNavigate } from "react-router-dom";
-import { TaskStatusName } from "../../../domain/models/Enums";
-import type { Task } from "../../../domain/models/Task";
-import { recurrenceLabel } from "../../../domain/services/Formatting";
+import type { ScheduledTask } from "../../../domain/models/Task";
+import {
+  escalationNote, formatMinutes, recurrenceLabel, taskCode, wasMovedTo,
+} from "../../../domain/services/Formatting";
 import { useTasks } from "../../../viewmodels/context/TaskContext";
-import { PriorityBadge } from "./Badges";
+import { PriorityBadge, TypeLabel } from "./Badges";
 
-export function TaskCard({ task, dragging }: { task: Task; dragging?: boolean }) {
+/** Link to a task on one day (the day matters for recurring tasks). */
+export function taskHref(item: ScheduledTask): string {
+  return `/tasks/${item.task.id}?date=${item.occurrence.date}`;
+}
+
+export function TaskCard({ item, dragging }: { item: ScheduledTask; dragging?: boolean }) {
   const navigate = useNavigate();
-  const { projectOf, memberName, canEdit } = useTasks();
+  const { projectOf, typeOf, memberName, canEdit, doneIds } = useTasks();
+  const { task, occurrence } = item;
   const editable = canEdit(task);
-  const done = task.subtasks.filter((s) => s.done).length;
-  const allDone = task.subtasks.length > 0 && done === task.subtasks.length;
+  const project = projectOf(task);
+  const type = typeOf(task);
+  const note = escalationNote(task, occurrence.date);
+  const done = doneIds.has(occurrence.statusId);
 
   return (
     <article
-      onClick={() => navigate(`/tasks/${task.id}`)}
-      title={editable ? undefined : "Only the assignees or an administrator can change this task"}
+      onClick={() => navigate(taskHref(item))}
+      title={editable ? undefined : "Only its creator, its assignees or an admin can change this task"}
       className={`rounded-xl border bg-white p-4 text-left transition ${
         dragging ? "border-brand shadow-lg" : "border-line shadow-xs"
-      } ${editable ? "cursor-grab" : "cursor-default"} ${
-        task.status === TaskStatusName.COMPLETED ? "opacity-95" : ""
-      }`}
+      } ${editable ? "cursor-grab" : "cursor-pointer"} ${done ? "opacity-80" : ""}`}
     >
       <p className="text-[11px] text-muted">
-        {task.code} <span className="mx-0.5">/</span> {projectOf(task)?.name}
+        {taskCode(task)}
+        {project && (
+          <>
+            <span className="mx-0.5"> / </span>
+            {project.name}
+          </>
+        )}
       </p>
       <h3 className="mt-2 text-sm font-semibold text-ink">{task.title}</h3>
 
+      {note && <p className="mt-2 text-[11px] font-medium text-amber-ink">{note}</p>}
+
       <div className="mt-4 flex items-center gap-3 text-xs">
-        <PriorityBadge priority={task.priority} />
-        <span className="text-muted">{task.type}</span>
-        <span className="ml-auto text-muted">{task.durationMinutes} min</span>
+        <PriorityBadge priority={task.priority} raised={wasMovedTo(task, occurrence.date)} />
+        {type && <TypeLabel name={type.name} color={type.colorHex} />}
+        <span className="ml-auto text-muted">{formatMinutes(task.estimatedMinutes)}</span>
       </div>
 
       <div className="mt-4 flex items-center justify-between gap-2 border-t border-line pt-3 text-[11px] text-muted">
         <span className="truncate">{task.assigneeIds.map(memberName).join(" + ")}</span>
-        {task.subtasks.length > 0 ? (
-          <span className={allDone ? "font-medium text-brand" : ""}>
-            {done} / {task.subtasks.length} subtasks
-          </span>
-        ) : task.recurrence ? (
-          <span>Recurring · {recurrenceLabel(task.recurrence)}</span>
-        ) : null}
+        {task.recurrence && <span className="shrink-0">↻ {recurrenceLabel(task.recurrence)}</span>}
       </div>
     </article>
   );

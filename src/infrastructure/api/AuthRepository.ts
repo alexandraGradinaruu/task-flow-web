@@ -1,16 +1,18 @@
-// INFRASTRUCTURE – Repository pattern: singurul punct de acces către Supabase Auth.
-// ViewModel-urile depind de interfața AuthRepository (Dependency Inversion), nu de Supabase.
+// INFRASTRUCTURE – Repository pattern: the only access point to Supabase Auth.
+// ViewModels depend on the AuthRepository interface (Dependency Inversion), not on Supabase.
 import type { AuthChangeEvent, Session } from "@supabase/supabase-js";
 import { createUser, type User } from "../../domain/models/User";
-import { UserRole } from "../../domain/models/Enums";
 import { supabase } from "./supabaseClient";
 import { setRememberMe } from "../storage/localStorageAdapter";
 
 export class AuthError extends Error {}
 
+/** Shown when a removed member (profiles.is_active = false) signs in. */
+export const REMOVED_MEMBER_MESSAGE = "This account was removed from the team. Ask an admin to restore it.";
+
 export interface SignUpResult {
   user: User | null;
-  /** true dacă proiectul Supabase cere confirmarea emailului înainte de login */
+  /** true when the Supabase project requires email confirmation before sign-in */
   needsEmailConfirmation: boolean;
 }
 
@@ -22,7 +24,7 @@ export interface AuthRepository {
   onAuthStateChange(cb: (user: User | null) => void): () => void;
 }
 
-/** Mesaje prietenoase în loc de erorile brute din Supabase. */
+/** Friendlier messages instead of raw Supabase errors. */
 function friendly(message: string): string {
   const m = message.toLowerCase();
   if (m.includes("invalid login credentials")) return "Incorrect email or password.";
@@ -34,27 +36,43 @@ function friendly(message: string): string {
   return message;
 }
 
+interface ProfileRow {
+  full_name: string;
+  role: string;
+  is_active: boolean;
+}
+
 export class SupabaseAuthRepository implements AuthRepository {
   async signIn(email: string, password: string, rememberMe: boolean): Promise<User> {
-    setRememberMe(rememberMe); // trebuie setat ÎNAINTE ca sesiunea să fie salvată
-    const { data, error } = await supabase.auth.signInWithPassword({
-      email: email.trim(),
-      password,
-    });
+    setRememberMe(rememberMe); // must be set BEFORE the session is stored
+    const { data, error } = await supabase.auth.signInWithPassword({ email: email.trim(), password });
     if (error || !data.user) throw new AuthError(friendly(error?.message ?? "Login failed."));
-    return this.toDomainUser(data.user.id, data.user.email ?? email, data.user.user_metadata);
+
+    // Check the member is still on the team; the database already hides all team data from
+    // removed members, this only explains why.
+    const profile = await this.readProfile(data.user.id);
+    if (profile && !profile.is_active) {
+      await supabase.auth.signOut();
+      throw new AuthError(REMOVED_MEMBER_MESSAGE);
+    }
+    return this.toDomainUser(data.user.id, data.user.email ?? email, profile, data.user.user_metadata);
   }
 
   async signUp(fullName: string, email: string, password: string): Promise<SignUpResult> {
     const { data, error } = await supabase.auth.signUp({
       email: email.trim(),
       password,
-      // profilul (tabelul public.profiles) este creat de trigger-ul din supabase/schema.sql
+      // a database trigger (handle_new_user) creates the profiles row from full_name
       options: { data: { full_name: fullName.trim() } },
     });
     if (error) throw new AuthError(friendly(error.message));
+    // With email confirmation on, an already registered email comes back with no identities.
+    if (data.user && data.user.identities && data.user.identities.length === 0) {
+      throw new AuthError("An account with this email already exists.");
+    }
     if (!data.session || !data.user) return { user: null, needsEmailConfirmation: true };
-    const user = await this.toDomainUser(data.user.id, email, { full_name: fullName.trim() });
+    const profile = await this.readProfile(data.user.id);
+    const user = this.toDomainUser(data.user.id, email, profile, { full_name: fullName.trim() });
     return { user, needsEmailConfirmation: false };
   }
 
@@ -69,48 +87,45 @@ export class SupabaseAuthRepository implements AuthRepository {
   }
 
   onAuthStateChange(cb: (user: User | null) => void): () => void {
-    const { data } = supabase.auth.onAuthStateChange(
-      (_event: AuthChangeEvent, session: Session | null) => {
-        // setTimeout: evităm apeluri Supabase direct în callback (risc de deadlock în supabase-js)
-        setTimeout(() => {
-          this.fromSession(session).then(cb).catch(() => cb(null));
-        }, 0);
-      },
-    );
+    const { data } = supabase.auth.onAuthStateChange((_event: AuthChangeEvent, session: Session | null) => {
+      // setTimeout: avoid calling Supabase inside the callback (deadlock risk in supabase-js)
+      setTimeout(() => {
+        this.fromSession(session).then(cb).catch(() => cb(null));
+      }, 0);
+    });
     return () => data.subscription.unsubscribe();
   }
 
   private async fromSession(session: Session | null): Promise<User | null> {
     if (!session) return null;
     const u = session.user;
-    return this.toDomainUser(u.id, u.email ?? "", u.user_metadata);
+    const profile = await this.readProfile(u.id);
+    if (profile && !profile.is_active) {
+      await supabase.auth.signOut();
+      return null;
+    }
+    return this.toDomainUser(u.id, u.email ?? "", profile, u.user_metadata);
   }
 
-  /** Citește rolul din public.profiles; dacă lipsește rândul, implicit TEAM_MEMBER. */
-  private async toDomainUser(
-    id: string,
-    email: string,
-    metadata: Record<string, unknown> | undefined,
-  ): Promise<User> {
+  private async readProfile(id: string): Promise<ProfileRow | null> {
     const { data } = await supabase
       .from("profiles")
-      .select("full_name, role, department")
+      .select("full_name, role, is_active")
       .eq("id", id)
       .maybeSingle();
+    return (data as ProfileRow | null) ?? null;
+  }
 
+  /** The role is read from public.profiles, never from the auth session. */
+  private toDomainUser(
+    id: string,
+    email: string,
+    profile: ProfileRow | null,
+    metadata: Record<string, unknown> | undefined,
+  ): User {
     const fullName =
-      (data?.full_name as string | undefined) ??
-      (metadata?.full_name as string | undefined) ??
-      email.split("@")[0] ??
-      "User";
-
-    return createUser({
-      userId: id,
-      fullName,
-      email,
-      role: (data?.role as UserRole | undefined) ?? UserRole.TEAM_MEMBER,
-      department: (data?.department as string | undefined) ?? undefined,
-    });
+      profile?.full_name ?? (metadata?.full_name as string | undefined) ?? email.split("@")[0] ?? "User";
+    return createUser({ userId: id, fullName, email, role: profile?.role ?? "member" });
   }
 }
 

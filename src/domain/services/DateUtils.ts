@@ -70,3 +70,18 @@ export function timeToMinutes(hhmm: string): number {
 export function minutesToTime(min: number): string {
   return `${pad(Math.floor(min / 60) % 24)}:${pad(min % 60)}`;
 }
+
+/** 0 = Monday … 6 = Sunday. */
+export function weekday(iso: string): number {
+  return (fromISO(iso).getDay() + 6) % 7;
+}
+
+/** Day of the month, 1–31. */
+export function dayOfMonth(iso: string): number {
+  return Number(iso.slice(8, 10));
+}
+
+/** Sunday of the week (Monday–Sunday) that contains `iso`. */
+export function endOfWeek(iso: string): string {
+  return addDays(startOfWeek(iso), 6);
+}

@@ -1,45 +1,52 @@
-// MODEL LAYER – filtrare pură (aceeași pentru Board, Backlog și Calendar)
-import type { PriorityLevel } from "../models/Enums";
-import type { Task, TaskType } from "../models/Task";
+// MODEL LAYER – search and filters (Flutter: task_filter.dart). All criteria must match together;
+// an empty criterion matches every task. Applied in the client to the loaded tasks.
+import type { Priority } from "../models/Enums";
+import type { Task } from "../models/Task";
 
 export interface TaskFilters {
-  scope: "all" | "mine";
-  assigneeId: string; // "" = oricine
-  projectId: string;
-  priority: "" | PriorityLevel;
-  type: "" | TaskType;
+  /** trimmed, case-insensitive, found in title or description */
   search: string;
+  /** a member id in the task's assignees ("My tasks" = the signed-in user's id); "" = anyone */
+  assigneeId: string;
+  projectId: string;
+  typeId: string;
+  /** the task's priority is in it; empty = any */
+  priorities: Priority[];
 }
 
 export const EMPTY_FILTERS: TaskFilters = {
-  scope: "all",
+  search: "",
   assigneeId: "",
   projectId: "",
-  priority: "",
-  type: "",
-  search: "",
+  typeId: "",
+  priorities: [],
 };
 
 export function hasActiveFilters(f: TaskFilters): boolean {
   return (
-    f.scope !== "all" ||
+    f.search.trim() !== "" ||
     f.assigneeId !== "" ||
     f.projectId !== "" ||
-    f.priority !== "" ||
-    f.type !== "" ||
-    f.search.trim() !== ""
+    f.typeId !== "" ||
+    f.priorities.length > 0
   );
 }
 
-export function filterTasks(tasks: Task[], f: TaskFilters, currentUserId: string): Task[] {
-  const q = f.search.trim().toLowerCase();
-  return tasks.filter(
-    (t) =>
-      (f.scope === "all" || t.assigneeIds.includes(currentUserId)) &&
-      (!f.assigneeId || t.assigneeIds.includes(f.assigneeId)) &&
-      (!f.projectId || t.projectId === f.projectId) &&
-      (!f.priority || t.priority === f.priority) &&
-      (!f.type || t.type === f.type) &&
-      (!q || t.title.toLowerCase().includes(q) || t.code.toLowerCase().includes(q)),
-  );
+export function matchesFilters(task: Task, f: TaskFilters): boolean {
+  const needle = f.search.trim().toLowerCase();
+  if (
+    needle &&
+    !task.title.toLowerCase().includes(needle) &&
+    !task.description.toLowerCase().includes(needle)
+  ) {
+    return false;
+  }
+  if (f.assigneeId && !task.assigneeIds.includes(f.assigneeId)) return false;
+  if (f.projectId && task.projectId !== f.projectId) return false;
+  if (f.typeId && task.typeId !== f.typeId) return false;
+  return f.priorities.length === 0 || f.priorities.includes(task.priority);
+}
+
+export function filterScheduled<T extends { task: Task }>(items: readonly T[], f: TaskFilters): T[] {
+  return items.filter((i) => matchesFilters(i.task, f));
 }

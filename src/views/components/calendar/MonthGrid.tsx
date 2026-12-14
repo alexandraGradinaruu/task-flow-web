@@ -1,17 +1,26 @@
-// VIEW – vizualizarea Month
+// VIEW – Month view
 import { format } from "date-fns";
 import { useNavigate } from "react-router-dom";
-import { TaskStatusName } from "../../../domain/models/Enums";
+import type { ScheduledTask } from "../../../domain/models/Task";
 import { fromISO, monthGrid } from "../../../domain/services/DateUtils";
-import { entriesForDay } from "../../../domain/services/RecurrenceEngine";
 import { useTasks } from "../../../viewmodels/context/TaskContext";
+import { taskHref } from "../tasks/TaskCard";
+import { dragKey, readDragKey } from "./drag";
 
 const MAX_CHIPS = 3;
 const WEEKDAYS = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"];
 
-export function MonthGrid({ anchor }: { anchor: string }) {
+export function MonthGrid({
+  anchor,
+  items,
+  onMove,
+}: {
+  anchor: string;
+  items: ScheduledTask[];
+  onMove: (key: string, to: string) => void;
+}) {
   const navigate = useNavigate();
-  const { visibleTasks, today, canEdit, rescheduleTask } = useTasks();
+  const { today, canEdit, doneIds } = useTasks();
   const weeks = monthGrid(anchor);
   const month = anchor.slice(0, 7);
 
@@ -28,7 +37,7 @@ export function MonthGrid({ anchor }: { anchor: string }) {
         {weeks.map((week) => (
           <div key={week[0]} className="grid grid-cols-7">
             {week.map((d) => {
-              const entries = entriesForDay(visibleTasks, d);
+              const entries = items.filter((i) => i.occurrence.date === d);
               const inMonth = d.startsWith(month);
               return (
                 <div
@@ -36,38 +45,35 @@ export function MonthGrid({ anchor }: { anchor: string }) {
                   onDragOver={(e) => e.preventDefault()}
                   onDrop={(e) => {
                     e.preventDefault();
-                    const id = e.dataTransfer.getData("text/plain");
-                    if (id) rescheduleTask(id, d);
+                    const key = readDragKey(e);
+                    if (key) onMove(key, d);
                   }}
                   className={`min-h-28 border-b border-l border-line p-2 first:border-l-0 ${
                     d === today ? "bg-mint/50" : inMonth ? "" : "bg-paper"
                   }`}
                 >
-                  <p
-                    className={`text-xs font-semibold ${
-                      d === today ? "text-brand" : inMonth ? "text-ink" : "text-muted/60"
-                    }`}
-                  >
+                  <p className={`text-xs font-semibold ${d === today ? "text-brand" : inMonth ? "text-ink" : "text-muted/60"}`}>
                     {format(fromISO(d), "d")}
                   </p>
                   <div className="mt-1.5 space-y-1">
-                    {entries.slice(0, MAX_CHIPS).map(({ task, virtual }) => {
-                      const draggable = !virtual && canEdit(task);
+                    {entries.slice(0, MAX_CHIPS).map((item) => {
+                      const draggable = canEdit(item.task);
                       return (
                         <div
-                          key={`${task.id}-${virtual ? "v" : "r"}`}
+                          key={dragKey(item)}
                           draggable={draggable}
-                          onClick={() => navigate(`/tasks/${task.id}`)}
+                          onClick={() => navigate(taskHref(item))}
                           onDragStart={(e) => {
-                            e.dataTransfer.setData("text/plain", task.id);
+                            e.dataTransfer.setData("text/plain", dragKey(item));
                             e.dataTransfer.effectAllowed = "move";
                           }}
-                          title={task.title}
+                          title={item.task.title}
                           className={`truncate rounded border-l-2 border-brand bg-mint px-1.5 py-0.5 text-[10px] text-ink ${
-                            draggable ? "cursor-grab" : ""
-                          } ${task.status === TaskStatusName.COMPLETED ? "opacity-60" : ""}`}
+                            draggable ? "cursor-grab" : "cursor-pointer"
+                          } ${doneIds.has(item.occurrence.statusId) ? "line-through opacity-60" : ""}`}
                         >
-                          {task.title}
+                          {item.task.recurrence && "↻ "}
+                          {item.task.title}
                         </div>
                       );
                     })}

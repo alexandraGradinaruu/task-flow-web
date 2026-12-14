@@ -1,7 +1,6 @@
-import { PriorityLevel } from "../../../domain/models/Enums";
-import { TASK_TYPES } from "../../../domain/models/Task";
-import { priorityLabel } from "../../../domain/services/Formatting";
-import { hasActiveFilters, type TaskFilters } from "../../../domain/services/TaskFilter";
+import { PRIORITIES } from "../../../domain/models/Enums";
+import { priorityLabel, shortName } from "../../../domain/services/Formatting";
+import { hasActiveFilters } from "../../../domain/services/TaskFilter";
 import { useTasks } from "../../../viewmodels/context/TaskContext";
 import { ChevronDown } from "../common/icons";
 
@@ -10,12 +9,11 @@ interface SelectProps {
   value: string;
   onChange: (v: string) => void;
   options: { value: string; label: string }[];
-  emptyLabel?: string; // dacă lipsește, nu există opțiunea "toate"
-  highlighted?: boolean;
+  emptyLabel: string;
 }
 
-function FilterSelect({ label, value, onChange, options, emptyLabel, highlighted }: SelectProps) {
-  const active = highlighted || value !== "";
+function FilterSelect({ label, value, onChange, options, emptyLabel }: SelectProps) {
+  const active = value !== "";
   return (
     <div className="relative">
       <select
@@ -23,14 +21,10 @@ function FilterSelect({ label, value, onChange, options, emptyLabel, highlighted
         value={value}
         onChange={(e) => onChange(e.target.value)}
         className={`h-10 cursor-pointer appearance-none rounded-lg border py-0 pl-3.5 pr-9 text-xs outline-none transition focus:ring-2 focus:ring-brand/20 ${
-          highlighted
-            ? "border-transparent bg-mint font-medium text-brand"
-            : active
-              ? "border-brand/40 bg-white text-ink"
-              : "border-line bg-white text-muted"
+          active ? "border-brand/40 bg-white text-ink" : "border-line bg-white text-muted"
         }`}
       >
-        {emptyLabel !== undefined && <option value="">{emptyLabel}</option>}
+        <option value="">{emptyLabel}</option>
         {options.map((o) => (
           <option key={o.value} value={o.value}>
             {o.label}
@@ -42,28 +36,39 @@ function FilterSelect({ label, value, onChange, options, emptyLabel, highlighted
   );
 }
 
+/** Search and filters (UC-08): same criteria and meaning in every TaskFlow client. */
 export function FilterBar() {
-  const { filters, setFilters, resetFilters, members, activeProjects } = useTasks();
+  const { filters, setFilters, resetFilters, activeMembers, activeProjects, types, me } = useTasks();
   const dirty = hasActiveFilters(filters);
+  const mine = filters.assigneeId === me.userId;
 
   return (
     <div className="flex flex-wrap items-center gap-3" role="group" aria-label="Task filters">
+      <div role="radiogroup" aria-label="Scope" className="flex rounded-lg bg-mint/70 p-1 text-xs">
+        {[
+          { on: !mine && filters.assigneeId === "", label: "All tasks", value: "" },
+          { on: mine, label: "My tasks", value: me.userId },
+        ].map((o) => (
+          <button
+            key={o.label}
+            type="button"
+            role="radio"
+            aria-checked={o.on}
+            onClick={() => setFilters({ assigneeId: o.value })}
+            className={`h-8 cursor-pointer rounded-md px-3.5 transition ${
+              o.on ? "bg-white font-semibold text-brand shadow-xs" : "text-muted hover:text-ink"
+            }`}
+          >
+            {o.label}
+          </button>
+        ))}
+      </div>
       <FilterSelect
-        label="Scope"
-        highlighted
-        value={filters.scope}
-        onChange={(v) => setFilters({ scope: v as TaskFilters["scope"] })}
-        options={[
-          { value: "all", label: "All tasks" },
-          { value: "mine", label: "My tasks" },
-        ]}
-      />
-      <FilterSelect
-        label="Assignee"
+        label="Assigned to"
         emptyLabel="Assignee"
         value={filters.assigneeId}
         onChange={(v) => setFilters({ assigneeId: v })}
-        options={members.map((m) => ({ value: m.id, label: m.name }))}
+        options={activeMembers.map((m) => ({ value: m.id, label: shortName(m.fullName) }))}
       />
       <FilterSelect
         label="Project"
@@ -73,19 +78,34 @@ export function FilterBar() {
         options={activeProjects.map((p) => ({ value: p.id, label: p.name }))}
       />
       <FilterSelect
-        label="Priority"
-        emptyLabel="Priority"
-        value={filters.priority}
-        onChange={(v) => setFilters({ priority: v as TaskFilters["priority"] })}
-        options={Object.values(PriorityLevel).map((p) => ({ value: p, label: priorityLabel(p) }))}
-      />
-      <FilterSelect
         label="Type"
         emptyLabel="Type"
-        value={filters.type}
-        onChange={(v) => setFilters({ type: v as TaskFilters["type"] })}
-        options={TASK_TYPES.map((t) => ({ value: t, label: t }))}
+        value={filters.typeId}
+        onChange={(v) => setFilters({ typeId: v })}
+        options={types.map((t) => ({ value: t.id, label: t.name }))}
       />
+      <div role="group" aria-label="Priorities" className="flex gap-1.5">
+        {PRIORITIES.map((p) => {
+          const on = filters.priorities.includes(p);
+          return (
+            <button
+              key={p}
+              type="button"
+              aria-pressed={on}
+              onClick={() =>
+                setFilters({
+                  priorities: on ? filters.priorities.filter((x) => x !== p) : [...filters.priorities, p],
+                })
+              }
+              className={`h-10 cursor-pointer rounded-lg border px-3 text-xs transition ${
+                on ? "border-brand/40 bg-mint font-medium text-brand" : "border-line bg-white text-muted hover:text-ink"
+              }`}
+            >
+              {priorityLabel(p)}
+            </button>
+          );
+        })}
+      </div>
       <button
         type="button"
         onClick={resetFilters}
